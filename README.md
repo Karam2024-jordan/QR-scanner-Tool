@@ -1,10 +1,7 @@
 Here’s your updated `README.md` with all the additions you requested, including OpenAPI docs, Mongo Express access, Docker Compose explanation, and testing steps:
 
 
-Disclaimer: This prototype is intended solely for academic research in cybersecurity.
-It must not be used for unauthorized penetration testing or in production environments.
-, or any other purpose outside of approved institutional or official channels.
----
+--
 
 ````markdown
 # 🔍 Malicious URL Detection Service
