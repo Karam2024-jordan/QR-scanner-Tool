@@ -62,11 +62,11 @@ This project requires MongoDB to store URL analysis results and Mongo Express to
 docker -v
 docker-compose -v
 ```
-docker-compose up -d 
 
 This starts the service external dependencies specified in the docker-compose.yaml file that exists in the project root
 directory:
 ```bash
+docker-compose up -d 
 
 ```
 
