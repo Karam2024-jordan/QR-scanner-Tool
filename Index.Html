@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>QR Scan Test</title>
+  <script src="https://unpkg.com/html5-qrcode" type="text/javascript"></script>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    body {
+      background-color: #c6a9d8;
+      font-family: Arial, sans-serif;
+      text-align: center;
+      padding-top: 50px;
+      margin: 0;
+    }
+    .title { font-size: 24px; margin-bottom: 20px; }
+    .scan-btn, .continue-btn {
+      background-color: white; color: black; border: 2px solid #900;
+      padding: 10px 30px; font-size: 16px; font-weight: bold; border-radius: 8px;
+      cursor: pointer; margin: 15px auto; display: block;
+    }
+    .camera-container {
+      width: 300px; height: 300px; margin: 20px auto; border: 3px solid #900;
+      border-radius: 8px; background-color: #f0f0f0; display: flex; justify-content: center;
+      align-items: center; overflow: hidden;
+    }
+    .qr-box { width: 250px; height: 250px; margin: auto; }
+    #result {
+      font-size: 16px; color: #000; margin-top: 10px; font-weight: bold; min-height: 50px;
+      padding: 10px; background-color: #eee; border-radius: 8px; width: 90%; max-width: 720px;
+      margin-left: auto; margin-right: auto; text-align: left; word-wrap: break-word;
+    }
+    #reader video { width: 100%; height: 100%; object-fit: cover; }
+    .footer { position: fixed; bottom: 10px; width: 100%; font-size: 14px; color: white; text-align: center; }
+    .action-btn {
+      background-color: #333; color: white; border: none; padding: 8px 16px;
+      margin-top: 10px; margin-right: 10px; border-radius: 6px; cursor: pointer;
+    }
+    .pill { display:inline-block; padding:2px 8px; border-radius:999px; background:#ddd; font-weight:600; }
+  </style>
+</head>
+<body>
+  <div class="title">QR Scan Test</div>
+
+  <button class="scan-btn" id="scanBtn">Scan QR</button>
+
+  <div class="camera-container">
+    <div id="reader" class="qr-box" aria-live="polite"></div>
+  </div>
+
+  <div id="result" role="region" aria-live="polite"></div>
+  <button class="continue-btn" id="startAnalysisBtn" style="display:none;">Start Analysis</button>
+
+  <div class="footer">Updated Secure Scanner</div>
+
+  <script>
+    // --- Config ---
+    const API_BASE = "http://localhost:8000";
+    // Change to "Info Level" if you want the report label to say "Info":
+    const LABEL_RISK = "Risk Level";
+
+    // --- Elements ---
+    const resultEl = document.getElementById("result");
+    const scanBtn = document.getElementById("scanBtn");
+    const startAnalysisBtn = document.getElementById("startAnalysisBtn");
+    const readerId = "reader";
+
+    // --- State ---
+    let html5QrCode = null;
+    let isScanning = false;
+    let lastScannedURL = null;
+    let hasPendingScan = false; // debounce to avoid multi-callback spam
+
+    // --- Helpers ---
+    const escapeHTML = (s) => String(s ?? "")
+      .replace(/&/g,"&amp;")
+      .replace(/</g,"&lt;")
+      .replace(/>/g,"&gt;")
+      .replace(/"/g,"&quot;")
+      .replace(/'/g,"&#039;");
+
+    // Normalize backend responses with different field names
+    function normalizeResponse(d, fallbackUrl) {
+      const toTitle = (s) => {
+        const v = String(s || "").toLowerCase();
+        if (v === "high") return "High";
+        if (v === "moderate" || v === "medium") return "Moderate";
+        if (v === "low") return "Low";
+        return s || "Unknown";
+      };
+      const listify = (x) => Array.isArray(x) ? x : (x ? [x] : []);
+      return {
+        original_url: d.original_url || d.url || d.input_url || fallbackUrl || "",
+        unshorten_url: d.unshorten_url || d.unshortened || d.expanded_url || "N/A",
+        risk_level: toTitle(d.risk_level || d.risk || d.severity),
+        reasons: listify(d.reasons || d.reason),
+        decision: d.decision || d.action || d.status || "N/A",
+      };
+    }
+
+    function riskColor(level) {
+      const v = String(level || "").toLowerCase();
+      if (v === "high") return "red";
+      if (v === "moderate") return "orange";
+      if (v === "low") return "green";
+      return "#333";
+    }
+
+    function showMessage(msg) {
+      resultEl.textContent = msg;
+    }
+
+    function showScanPreview(text) {
+      lastScannedURL = text;
+      startAnalysisBtn.style.display = "block";
+      resultEl.innerHTML = `✅ QR code scanned:<br><span class="pill">${escapeHTML(text)}</span><br><br>Do you want to start analysis?`;
+    }
+
+    // --- Scanner controls ---
+    scanBtn.addEventListener("click", toggleScanner);
+    startAnalysisBtn.addEventListener("click", () => {
+      if (!lastScannedURL) return;
+      startAnalysisBtn.style.display = "none";
+      sendToBackend(lastScannedURL);
+    });
+
+    async function toggleScanner() {
+      if (isScanning) {
+        await stopScanner();
+        scanBtn.textContent = "Scan QR";
+      } else {
+        await startScanner();
+        scanBtn.textContent = "Stop Scanning";
+      }
+    }
+
+    async function startScanner() {
+      if (isScanning) return;
+      html5QrCode = new Html5Qrcode(readerId);
+      try {
+        const devices = await Html5Qrcode.getCameras();
+        if (!devices || devices.length === 0) {
+          showMessage("❌ No camera available.");
+          return;
+        }
+        const cameraId = devices[0].id;
+        hasPendingScan = false;
+
+        await html5QrCode.start(
+          cameraId,
+          { fps: 10, qrbox: { width: 250, height: 250 } },
+          // onSuccess
+          async (qrText) => {
+            if (hasPendingScan) return; // debounce duplicate fires
+            hasPendingScan = true;
+
+            showScanPreview(qrText);
+
+            // Stop the camera after first successful read
+            try { await stopScanner(); } catch {}
+            scanBtn.textContent = "Scan QR";
+          },
+          // onError (per-frame decode errors – keep silent)
+          () => {}
+        );
+        isScanning = true;
+      } catch (err) {
+        showMessage("❌ Error accessing camera: " + String(err));
+        isScanning = false;
+        try { await stopScanner(); } catch {}
+      }
+    }
+
+    async function stopScanner() {
+      if (!html5QrCode) { isScanning = false; return; }
+      try {
+        if (isScanning) {
+          await html5QrCode.stop();
+        }
+      } finally {
+        html5QrCode.clear?.();
+        html5QrCode = null;
+        isScanning = false;
+      }
+    }
+
+    // --- API calls ---
+    async function sendToBackend(url) {
+      showMessage("⏳ Analyzing the URL...");
+      try {
+        const res = await fetch(`${API_BASE}/malicious/`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url })
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const raw = await res.json();
+        const data = normalizeResponse(raw, url);
+
+        const color = riskColor(data.risk_level);
+        const reasonsHtml = (data.reasons || []).map(r => `<li>${escapeHTML(r)}</li>`).join("") || "<li>No specific reasons provided.</li>";
+        const openBtn = `<button class="action-btn" onclick="window.open('${encodeURI(data.original_url)}','_blank')">🌐 Open in Browser</button>`;
+        const blockBtn = `<button class="action-btn" onclick="blockURL('${encodeURI(data.original_url)}')">🚫 Add to Blocklist</button>`;
+
+        // Build safe report
+        resultEl.innerHTML = `
+          🔗 <strong>Original URL:</strong> <span style="color:blue">${escapeHTML(data.original_url)}</span><br>
+          🔄 <strong>Unshortened:</strong> ${escapeHTML(data.unshorten_url)}<br>
+          ⚠️ <strong>${LABEL_RISK}:</strong> <span style="color:${color}">${escapeHTML(data.risk_level)}</span><br><br>
+          🧪 <strong>Analysis Steps (overview):</strong>
+          <ol>
+            <li>URL normalization</li>
+            <li>Domain structure analysis</li>
+            <li>Keyword inspection</li>
+            <li>Database check</li>
+            <li>Redirection trace</li>
+            <li>Risk classification</li>
+          </ol>
+          📝 <strong>Reasons:</strong>
+          <ul>${reasonsHtml}</ul>
+          ✅ <strong>Decision:</strong> ${escapeHTML(data.decision)}<br><br>
+        `;
+
+        // Actions by level
+        const level = String(data.risk_level || "").toLowerCase();
+        if (level === "low") {
+          resultEl.insertAdjacentHTML("beforeend", openBtn);
+        } else if (level === "moderate") {
+          // <-- Updated branch: warning + Open in Browser button
+          resultEl.insertAdjacentHTML("beforeend", `
+            <div style="margin-top:10px; color:orange; font-weight:bold;">
+              ⚠️ This URL is marked as moderate risk. Proceed at your own responsibility.
+            </div>
+            ${openBtn}
+          `);
+        } else if (level === "high") {
+          resultEl.insertAdjacentHTML("beforeend", `
+            <div style="margin-top:10px; color:red; font-weight:bold;">
+              🚫 High risk detected. Opening is disabled by default.
+            </div>
+            ${blockBtn}
+          `);
+        } else {
+          // Unknown
+          resultEl.insertAdjacentHTML("beforeend", blockBtn);
+        }
+      } catch (err) {
+        console.error(err);
+        showMessage("❌ Failed to connect to backend or parse response.");
+      }
+    }
+
+    
+
+    // Clean up camera on page unload
+    window.addEventListener("beforeunload", () => { try { html5QrCode?.stop(); } catch {} });
+  </script>
+</body>
+</html>
