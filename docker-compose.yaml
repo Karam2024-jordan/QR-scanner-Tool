@@ -1,0 +1,42 @@
+version: "3.8"
+
+services:
+  mongo:
+    image: mongo:6
+    container_name: mongo
+    ports:
+      - "27018:27017"
+    volumes:
+      - ./init-phish_urls.js:/docker-entrypoint-initdb.d/init-phish_urls.js:ro
+      - ./mongo_data:/data/db           # Persistent data storage
+      # (Optional) Store Mongo config data:
+      # - mongo_config:/data/configdb
+    networks:
+      - mongodb_network
+    # environment:
+    #   MONGO_INITDB_ROOT_USERNAME: root
+    #   MONGO_INITDB_ROOT_PASSWORD: example
+    #   MONGO_INITDB_DATABASE: qrsec   # Only used on first run when data dir is empty
+
+  mongo-express:
+    image: mongo-express
+    container_name: mongo_express
+    restart: always
+    ports:
+      - "8081:8081"
+    environment:
+      ME_CONFIG_MONGODB_SERVER: mongo
+      ME_CONFIG_MONGODB_ENABLE_ADMIN: "true"
+      ME_CONFIG_BASICAUTH: "false"
+      ME_CONFIG_MONGODB_AUTH: "false"
+    depends_on:
+      - mongo
+    networks:
+      - mongodb_network
+
+networks:
+  mongodb_network:
+
+volumes:
+  mongo_data:
+  # mongo_config:
